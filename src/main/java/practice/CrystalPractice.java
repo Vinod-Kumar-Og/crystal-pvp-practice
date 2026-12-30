@@ -21,6 +21,7 @@ import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.*;
 
@@ -70,7 +71,7 @@ public class CrystalPractice implements ClientModInitializer {
                 c.setId(nextId--);
                 world.addEntity(c);
                 crystals.add(c);
-                p.swing(hand);
+                p.swing(hand, SwingAnimation.DEFAULT, false);
             }
             return InteractionResult.FAIL;
         });
@@ -155,7 +156,7 @@ public class CrystalPractice implements ClientModInitializer {
 
         if (fightsBack && ++attackTimer >= level.delay && to.length() <= 3) {
             attackTimer = 0;
-            bot.swing(InteractionHand.MAIN_HAND);
+            bot.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
             hurtMe(level.hit);
         }
         if (ticks % 40 == 0) { botHp = Math.min(20, botHp + 2); myHp = Math.min(20, myHp + 2); }
