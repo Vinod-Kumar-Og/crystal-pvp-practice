@@ -37,7 +37,12 @@ public class CrystalPractice implements ClientModInitializer {
     private boolean openMenu, fightsBack = true, strafes = true;
     private ClientLevel world;
     private final List<EndCrystal> crystals = new ArrayList<>();
-    private Vec3 push = Vec3.ZERO;
+    private Vec3 vel = Vec3.ZERO;
+    private double strafe = 1;
+    private boolean inArena;
+    private int enterWait, spawnWait;
+    private String backWorld;
+    private Vec3 backPos;
     private float botHp, myHp;
     private int botPops, myPops, attackTimer, immune, ticks, nextId = -1000;
 
@@ -50,7 +55,7 @@ public class CrystalPractice implements ClientModInitializer {
             if (!w.isClientSide()) return InteractionResult.PASS;
             if (e == bot) {
                 float charge = p.getAttackStrengthScale(0.5f);
-                if (hurtBot(1 + 7 * charge * charge)) push = p.getLookAngle().multiply(0.5, 0, 0.5).add(0, 0.3, 0);
+                if (hurtBot(1 + 7 * charge * charge)) vel = vel.add(p.getLookAngle().multiply(0.5, 0, 0.5)).add(0, 0.35, 0);
                 p.resetAttackStrengthTicker();
             } else if (e instanceof EndCrystal c && crystals.contains(c)) {
                 explode(c);
@@ -92,7 +97,12 @@ public class CrystalPractice implements ClientModInitializer {
             button(y + 48, "Fights back: " + (fightsBack ? "ON" : "OFF"), () -> fightsBack = !fightsBack);
             button(y + 72, "Strafing: " + (strafes ? "ON" : "OFF"), () -> strafes = !strafes);
             button(y + 96, "Reset health and pops", () -> { botHp = myHp = 20; botPops = myPops = 0; });
-            button(y + 120, "Close", this::onClose);
+            if (minecraft.getSingleplayerServer() != null)
+                button(y + 120, inArena ? "Leave arena" : "Fight in arena", () -> {
+                    if (inArena) leaveArena(); else enterArena();
+                    onClose();
+                });
+            button(y + 144, "Close", this::onClose);
         }
 
         private void button(int y, String label, Runnable action) {
@@ -103,6 +113,43 @@ public class CrystalPractice implements ClientModInitializer {
         }
 
         @Override public boolean isPauseScreen() { return false; }
+    }
+
+    private void command(String text) {
+        var server = Minecraft.getInstance().getSingleplayerServer();
+        if (server != null) server.execute(() ->
+            server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), text));
+    }
+
+    private void enterArena() {
+        Minecraft mc = Minecraft.getInstance();
+        stop();
+        backWorld = mc.level.dimension().identifier().toString();
+        backPos = mc.player.position();
+        inArena = true;
+        command("execute in minecraft:the_end run forceload add 9984 9984 10016 10016");
+        enterWait = 40; // give the chunks time to load
+    }
+
+    private void buildArena() {
+        String in = "execute in minecraft:the_end run ";
+        command(in + "fill 9985 200 9985 10015 200 10015 obsidian");
+        command(in + "fill 9985 201 9985 10015 210 10015 air");
+        command(in + "fill 9984 201 9984 10016 205 9984 barrier");
+        command(in + "fill 9984 201 10016 10016 205 10016 barrier");
+        command(in + "fill 9984 201 9985 9984 205 10015 barrier");
+        command(in + "fill 10016 201 9985 10016 205 10015 barrier");
+        command(in + "tp " + Minecraft.getInstance().player.getScoreboardName() + " 10000.5 201 9996.5 0 0");
+        spawnWait = 40;
+    }
+
+    private void leaveArena() {
+        stop();
+        inArena = false;
+        enterWait = spawnWait = 0;
+        command("execute in minecraft:the_end run forceload remove 9984 9984 10016 10016");
+        command("execute in " + backWorld + " run tp " + Minecraft.getInstance().player.getScoreboardName()
+            + " " + backPos.x + " " + backPos.y + " " + backPos.z);
     }
 
     private void spawn() {
@@ -123,7 +170,7 @@ public class CrystalPractice implements ClientModInitializer {
         world.addEntity(bot);
         botHp = myHp = 20;
         botPops = myPops = immune = 0;
-        push = Vec3.ZERO;
+        vel = Vec3.ZERO;
     }
 
     private void stop() {
@@ -135,6 +182,12 @@ public class CrystalPractice implements ClientModInitializer {
 
     private void tick(Minecraft mc) {
         if (openMenu) { openMenu = false; mc.gui.setScreen(new Menu()); } // after chat has closed
+        if (mc.level == null) { inArena = false; enterWait = spawnWait = 0; }
+        else if (!mc.isPaused()) {
+            if (enterWait > 0 && --enterWait == 0) buildArena();
+            if (spawnWait > 0 && mc.gui.screen() == null
+                    && mc.level.dimension() == net.minecraft.world.level.Level.END && --spawnWait == 0) spawn();
+        }
         if (bot == null) return;
         if (mc.level != world || mc.player == null) { stop(); return; }
         if (mc.isPaused()) return;
@@ -144,15 +197,23 @@ public class CrystalPractice implements ClientModInitializer {
         Vec3 to = mc.player.position().subtract(bot.position());
         double dist = Math.hypot(to.x, to.z);
         Vec3 dir = new Vec3(to.x, 0, to.z).normalize();
-        double strafe = !strafes ? 0 : (ticks / 30) % 2 == 0 ? 1 : -1;
-        Vec3 walk = dir.scale(dist > 2.5 ? 1 : -0.3).add(-dir.z * strafe * 0.6, 0, dir.x * strafe * 0.6).scale(level.speed);
-        move(walk.x + push.x, 0, walk.z + push.z);
-        if (!move(0, push.y, 0)) push = new Vec3(push.x, 0, push.z);
-        push = new Vec3(push.x * 0.6, Math.max(push.y - 0.08, -0.6), push.z * 0.6);
+        if (ticks % 25 == 0 && world.getRandom().nextBoolean()) strafe = -strafe;
+        double forward = dist > 3 ? 1 : dist < 2 ? -0.6 : 0; // the gap stops it jittering
+        double side = strafes ? strafe * 0.7 : 0;
+        Vec3 want = dir.scale(forward).add(-dir.z * side, 0, dir.x * side).scale(level.speed);
+        boolean grounded = !world.noCollision(bot, bot.getBoundingBox().move(0, -0.06, 0));
+        vel = new Vec3(vel.x * 0.6 + want.x * 0.4, (vel.y - 0.08) * 0.98, vel.z * 0.6 + want.z * 0.4);
+        boolean freeX = move(vel.x, 0, 0), freeZ = move(0, 0, vel.z); // separately, so it slides along walls
+        if (grounded && (!freeX || !freeZ) && vel.y <= 0) vel = new Vec3(vel.x, 0.42, vel.z); // jump
+        if (!move(0, vel.y, 0)) {
+            if (vel.y < 0) while (move(0, -0.01, 0)) { } // settle on the floor
+            vel = new Vec3(vel.x, 0, vel.z);
+        }
 
         float yaw = (float) Math.toDegrees(Math.atan2(-to.x, to.z));
         bot.setYRot(yaw);
         bot.setYHeadRot(yaw);
+        bot.setYBodyRot(yaw);
 
         if (fightsBack && ++attackTimer >= level.delay && to.length() <= 3) {
             attackTimer = 0;
@@ -164,16 +225,11 @@ public class CrystalPractice implements ClientModInitializer {
             "You %.1f HP (%d pops)  |  Bot %.1f HP (%d pops)", myHp, myPops, botHp, botPops)));
     }
 
-    /** Moves the bot unless a block is in the way; steps up one block when walking. */
+    /** Moves the bot unless a block is in the way. */
     private boolean move(double x, double y, double z) {
-        for (double step : new double[] {0, 1}) {
-            if (step > 0 && y != 0) break;
-            if (world.noCollision(bot, bot.getBoundingBox().move(x, y + step, z))) {
-                bot.setPos(bot.getX() + x, bot.getY() + y + step, bot.getZ() + z);
-                return true;
-            }
-        }
-        return false;
+        if (!world.noCollision(bot, bot.getBoundingBox().move(x, y, z))) return false;
+        bot.setPos(bot.getX() + x, bot.getY() + y, bot.getZ() + z);
+        return true;
     }
 
     private boolean hurtBot(float damage) {
@@ -199,7 +255,7 @@ public class CrystalPractice implements ClientModInitializer {
         float toBot = blast(at, bot.position());
         if (toBot > 0) {
             hurtBot(toBot);
-            push = bot.position().subtract(at).normalize().scale(0.8).add(0, 0.3, 0);
+            vel = vel.add(bot.position().subtract(at).multiply(1, 0, 1).normalize().scale(0.7)).add(0, 0.4, 0);
         }
         float toMe = blast(at, Minecraft.getInstance().player.position());
         if (toMe > 0 && bot != null) hurtMe(toMe * 0.25f);
