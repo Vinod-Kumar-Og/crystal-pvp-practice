@@ -1,0 +1,3 @@
+{ "schemaVersion": 1, "id": "crystalpractice", "version": "0.3.0", "name": "Crystal Practice",
+  "environment": "client", "entrypoints": { "client": ["practice.CrystalPractice"] },
+  "depends": { "fabricloader": ">=0.19.5", "minecraft": "~26.3", "fabric-api": "*" } }
