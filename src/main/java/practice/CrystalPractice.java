@@ -43,6 +43,8 @@ public class CrystalPractice implements ClientModInitializer {
     private int enterWait, spawnWait;
     private String backWorld;
     private Vec3 backPos;
+    private EndCrystal mine;
+    private int fuse, cooldown;
     private float botHp, myHp;
     private int botPops, myPops, attackTimer, immune, ticks, nextId = -1000;
 
@@ -102,6 +104,7 @@ public class CrystalPractice implements ClientModInitializer {
                     if (inArena) leaveArena(); else enterArena();
                     onClose();
                 });
+            else button(y + 120, "Arena: singleplayer only", () -> { });
             button(y + 144, "Close", this::onClose);
         }
 
@@ -158,7 +161,12 @@ public class CrystalPractice implements ClientModInitializer {
         world = mc.level;
         Vec3 look = mc.player.getLookAngle().multiply(1, 0, 1).normalize().scale(3);
         Vec3 at = mc.player.position().add(look);
-        bot = new RemotePlayer(world, new GameProfile(UUID.randomUUID(), "PracticeBot"));
+        bot = new RemotePlayer(world, new GameProfile(UUID.randomUUID(), "PracticeBot")) {
+            @Override public void aiStep() {
+                botWalk();
+                super.aiStep();
+            }
+        };
         bot.setId(nextId--);
         bot.snapTo(at.x, at.y, at.z, 0, 0);
         bot.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.NETHERITE_HELMET));
@@ -177,6 +185,7 @@ public class CrystalPractice implements ClientModInitializer {
         if (bot != null) world.removeEntity(bot.getId(), Entity.RemovalReason.DISCARDED);
         crystals.forEach(c -> world.removeEntity(c.getId(), Entity.RemovalReason.DISCARDED));
         crystals.clear();
+        mine = null;
         bot = null;
     }
 
@@ -195,6 +204,20 @@ public class CrystalPractice implements ClientModInitializer {
         if (immune > 0) immune--;
 
         Vec3 to = mc.player.position().subtract(bot.position());
+        if (fightsBack) crystalAttack(mc);
+        if (fightsBack && ++attackTimer >= level.delay && to.length() <= 3) {
+            attackTimer = 0;
+            bot.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
+            hurtMe(level.hit);
+        }
+        if (ticks % 40 == 0) { botHp = Math.min(20, botHp + 2); myHp = Math.min(20, myHp + 2); }
+        mc.player.sendOverlayMessage(Component.literal(String.format(
+            "You %.1f HP (%d pops)  |  Bot %.1f HP (%d pops)", myHp, myPops, botHp, botPops)));
+    }
+
+    private void botWalk() {
+        if (bot == null || Minecraft.getInstance().player == null) return;
+        Vec3 to = Minecraft.getInstance().player.position().subtract(bot.position());
         double dist = Math.hypot(to.x, to.z);
         Vec3 dir = new Vec3(to.x, 0, to.z).normalize();
         if (ticks % 25 == 0 && world.getRandom().nextBoolean()) strafe = -strafe;
@@ -214,15 +237,32 @@ public class CrystalPractice implements ClientModInitializer {
         bot.setYRot(yaw);
         bot.setYHeadRot(yaw);
         bot.setYBodyRot(yaw);
+    }
 
-        if (fightsBack && ++attackTimer >= level.delay && to.length() <= 3) {
-            attackTimer = 0;
-            bot.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
-            hurtMe(level.hit);
+    /** The bot puts a crystal beside you, then blows it up unless you hit it first. */
+    private void crystalAttack(Minecraft mc) {
+        if (mine != null && !crystals.contains(mine)) mine = null;
+        if (mine != null) {
+            if (--fuse <= 0) explode(mine);
+            return;
         }
-        if (ticks % 40 == 0) { botHp = Math.min(20, botHp + 2); myHp = Math.min(20, myHp + 2); }
-        mc.player.sendOverlayMessage(Component.literal(String.format(
-            "You %.1f HP (%d pops)  |  Bot %.1f HP (%d pops)", myHp, myPops, botHp, botPops)));
+        if (--cooldown > 0 || mc.player.distanceTo(bot) > 6) return;
+        BlockPos feet = mc.player.blockPosition();
+        for (BlockPos at : new BlockPos[] {feet.north(), feet.south(), feet.east(), feet.west(),
+                feet.north(2), feet.south(2), feet.east(2), feet.west(2)}) {
+            AABB space = new AABB(at.getX(), at.getY(), at.getZ(), at.getX() + 1, at.getY() + 2, at.getZ() + 1);
+            if (!world.getBlockState(at).isAir() || world.getBlockState(at.below()).isAir()
+                    || space.intersects(mc.player.getBoundingBox()) || space.intersects(bot.getBoundingBox())) continue;
+            mine = new EndCrystal(world, at.getX() + 0.5, at.getY(), at.getZ() + 0.5);
+            mine.setShowBottom(false);
+            mine.setId(nextId--);
+            world.addEntity(mine);
+            crystals.add(mine);
+            bot.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
+            fuse = level.delay / 2;
+            cooldown = level.delay * 2;
+            return;
+        }
     }
 
     /** Moves the bot unless a block is in the way. */
@@ -252,13 +292,14 @@ public class CrystalPractice implements ClientModInitializer {
         world.removeEntity(c.getId(), Entity.RemovalReason.DISCARDED);
         world.addParticle(ParticleTypes.EXPLOSION_EMITTER, at.x, at.y, at.z, 0, 0, 0);
         sound(at, SoundEvents.GENERIC_EXPLODE.value());
-        float toBot = blast(at, bot.position());
+        boolean botOwned = c == mine;
+        float toBot = botOwned ? 0 : blast(at, bot.position());
         if (toBot > 0) {
             hurtBot(toBot);
             vel = vel.add(bot.position().subtract(at).multiply(1, 0, 1).normalize().scale(0.7)).add(0, 0.4, 0);
         }
         float toMe = blast(at, Minecraft.getInstance().player.position());
-        if (toMe > 0 && bot != null) hurtMe(toMe * 0.25f);
+        if (toMe > 0 && bot != null) hurtMe(toMe * 0.25f * (botOwned ? level.hit / 10 : 1));
     }
 
     /** Vanilla explosion curve for power 6, ignoring cover. */
